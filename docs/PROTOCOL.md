@@ -157,7 +157,7 @@ Request `{"dtype":106,"data":{"PID":1,"type":2}}`:
 - `UI`: channel values at that point; the dongle fades between points.
 - `eid` ≥ 0 marks an effect at that point: `0` thunderstorm, `1` clouds,
   `2` rainbow (Tuna Blue only), `3` aurora. `duration` is in seconds (30–300 in
-  steps of 30), `freq` is `0`–`2` (0 often, 1 medium, 2 rarely: the effect runs
+  steps of 30), `freq` is `0`–`2` (0 often, 1 occasionally, 2 rarely: the effect runs
   at full, half or a third of its speed). The thunderstorm in a running program
   has been confirmed on A360X Tuna Sun lamps.
 
@@ -222,7 +222,7 @@ contains the full program under `programs`. The same 32-character limit applies.
 
 Request `{"dtype":101,"data":{"GID":2,"EID":101,"FREQ":1,"duration":60}}`:
 `EID` combines both values as `frequency × 100 + effect` (frequency 0 often,
-1 medium, 2 rarely), `duration` is in seconds. `EID -1` stops the effect. The
+1 occasionally, 2 rarely), `duration` is in seconds. `EID -1` stops the effect. The
 response contains the group; its `eid` shows the running effect (`101`) and
 returns to `-1` after the stop.
 

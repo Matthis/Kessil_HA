@@ -50,6 +50,20 @@
       "overheat": {
         "name": "Überhitzungsstatus Lampe {lamp}"
       }
+    },
+    "light": {
+      "group": {
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "thunderstorm": "Gewitter",
+              "clouds": "Wolken",
+              "aurora": "Polarlicht",
+              "rainbow": "Regenbogen"
+            }
+          }
+        }
+      }
     }
   },
   "services": {
@@ -77,7 +91,7 @@
         },
         "points": {
           "name": "Punkte",
-          "description": "2–20 Punkte: minutes (Minuten nach Mitternacht), UI (5 Kanalwerte), optional eid (Effekt: 0 Gewitter, 1 Wolken, 2 Regenbogen, 3 Polarlicht), duration (30–300 s) und freq (Häufigkeit: 0 oft, 1 mittel, 2 wenig). Mindestens ein Punkt braucht Intensität 0."
+          "description": "2–20 Punkte: minutes (Minuten nach Mitternacht), UI (5 Kanalwerte), optional eid (Effekt: 0 Gewitter, 1 Wolken, 2 Regenbogen, 3 Polarlicht), duration (30–300 s) und freq (Häufigkeit: 0 häufig, 1 gelegentlich, 2 selten). Mindestens ein Punkt braucht Intensität 0."
         }
       }
     },
@@ -111,6 +125,55 @@
           "name": "Programm",
           "description": "Name des zu löschenden Programms."
         }
+      }
+    },
+    "run_effect": {
+      "name": "Effekt abspielen",
+      "description": "Spielt jetzt einen Effekt ab (z. B. ein Gewitter). Die Gruppe wird dafür manuell geschaltet und pausiert; danach läuft wieder das vorherige Programm (oder der manuelle Modus).",
+      "fields": {
+        "entity_id": {
+          "name": "Lampengruppe",
+          "description": "Licht-Entität der Kessil-Lampengruppe."
+        },
+        "effect": {
+          "name": "Effekt",
+          "description": "Gewitter, Wolken, Polarlicht (Regenbogen nur bei Tuna Blue)."
+        },
+        "duration": {
+          "name": "Dauer",
+          "description": "Wie lange der Effekt läuft (10–300 s)."
+        },
+        "frequency": {
+          "name": "Häufigkeit",
+          "description": "Wie oft der Effekt wechselt, z. B. Blitze: häufig, gelegentlich oder selten."
+        }
+      }
+    },
+    "stop_effect": {
+      "name": "Effekt beenden",
+      "description": "Beendet einen laufenden Effekt und stellt das vorherige Programm (oder den manuellen Modus) wieder her.",
+      "fields": {
+        "entity_id": {
+          "name": "Lampengruppe",
+          "description": "Licht-Entität der Kessil-Lampengruppe."
+        }
+      }
+    }
+  },
+  "selector": {
+    "effect": {
+      "options": {
+        "thunderstorm": "Gewitter",
+        "clouds": "Wolken",
+        "aurora": "Polarlicht",
+        "rainbow": "Regenbogen"
+      }
+    },
+    "frequency": {
+      "options": {
+        "often": "Häufig",
+        "occasionally": "Gelegentlich",
+        "rarely": "Selten"
       }
     }
   }

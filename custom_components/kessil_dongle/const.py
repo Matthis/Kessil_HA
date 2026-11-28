@@ -50,3 +50,12 @@ def light_channels(group_type: int) -> tuple[int, ...]:
 DEFAULT_BRIGHTNESS: Final = 128
 
 CARD_URL: Final = "/kessil_dongle/kessil-card.js"
+
+# Effects started from Home Assistant (dtype 101)
+EFFECT_DEFAULT_DURATION: Final = 120  # seconds
+EFFECT_MIN_DURATION: Final = 10
+EFFECT_MAX_DURATION: Final = 300
+EFFECT_FREQUENCIES: Final = {"often": 0, "occasionally": 1, "rarely": 2}
+# Extra time before the previous mode is restored after an effect has ended
+EFFECT_RESTORE_DELAY: Final = 2
+EFFECT_RETRY_DELAY: Final = 60

@@ -288,3 +288,23 @@ async def test_rename_delete_move(fake):
         (108, {"PID": 4, "type": 2}),
         (109, {"from": 1, "to": 2, "type": 3}),
     ]
+
+
+async def test_effect_commands(fake):
+    for dtype in (101, 113):
+        fake.responses[(dtype, None)] = f'{{"msg":"Success","code":0,"dType":{dtype}}}'
+    async with fake:
+        c = client(fake)
+        await c.pause_group(2, True)
+        await c.run_effect(2, 0, 1, 120)
+        await c.stop_effect(2)
+    assert [(r["dtype"], r["data"]) for r in fake.requests] == [
+        (113, {"GID": 2, "pause": 1}),
+        (101, {"GID": 2, "EID": 100, "FREQ": 1, "duration": 120}),
+        (101, {"GID": 2, "EID": -1, "FREQ": 0, "duration": 0}),
+    ]
+
+
+def test_effects_for_type():
+    assert api.effects_for_type(2) == {0: "thunderstorm", 1: "clouds", 3: "aurora"}
+    assert 2 in api.effects_for_type(1)

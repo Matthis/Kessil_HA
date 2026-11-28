@@ -13,19 +13,30 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
-from .api import TYPE_NAMES, Group, is_preset
-from .const import DOMAIN
+from .api import EFFECTS, TYPE_NAMES, Group, is_preset
+from .const import (
+    DOMAIN,
+    EFFECT_DEFAULT_DURATION,
+    EFFECT_FREQUENCIES,
+    EFFECT_MAX_DURATION,
+    EFFECT_MIN_DURATION,
+)
 from .coordinator import KessilCoordinator
 
 ATTR_NAME = "name"
 ATTR_NEW_NAME = "new_name"
 ATTR_POINTS = "points"
 ATTR_PROGRAM = "program"
+ATTR_EFFECT = "effect"
+ATTR_DURATION = "duration"
+ATTR_FREQUENCY = "frequency"
 
 SERVICE_EXPORT = "export_programs"
 SERVICE_SAVE = "save_program"
 SERVICE_RENAME = "rename_program"
 SERVICE_DELETE = "delete_program"
+SERVICE_RUN_EFFECT = "run_effect"
+SERVICE_STOP_EFFECT = "stop_effect"
 
 _GROUP_RE = re.compile(r"_group_(\d+)_")
 
@@ -43,6 +54,17 @@ SCHEMAS = {
         {**BASE, vol.Required(ATTR_PROGRAM): cv.string, vol.Required(ATTR_NEW_NAME): cv.string}
     ),
     SERVICE_DELETE: vol.Schema({**BASE, vol.Required(ATTR_PROGRAM): cv.string}),
+    SERVICE_RUN_EFFECT: vol.Schema(
+        {
+            **BASE,
+            vol.Required(ATTR_EFFECT): vol.In(list(EFFECTS.values())),
+            vol.Optional(ATTR_DURATION, default=EFFECT_DEFAULT_DURATION): vol.All(
+                vol.Coerce(int), vol.Range(min=EFFECT_MIN_DURATION, max=EFFECT_MAX_DURATION)
+            ),
+            vol.Optional(ATTR_FREQUENCY, default="often"): vol.In(list(EFFECT_FREQUENCIES)),
+        }
+    ),
+    SERVICE_STOP_EFFECT: vol.Schema(BASE),
 }
 
 
@@ -63,6 +85,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(DOMAIN, SERVICE_RENAME, _rename, schema=SCHEMAS[SERVICE_RENAME])
     hass.services.async_register(DOMAIN, SERVICE_DELETE, _delete, schema=SCHEMAS[SERVICE_DELETE])
+    hass.services.async_register(
+        DOMAIN, SERVICE_RUN_EFFECT, _run_effect, schema=SCHEMAS[SERVICE_RUN_EFFECT]
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_STOP_EFFECT, _stop_effect, schema=SCHEMAS[SERVICE_STOP_EFFECT]
+    )
 
 
 def _target(call: ServiceCall) -> tuple[KessilCoordinator, Group]:
@@ -118,3 +146,19 @@ async def _rename(call: ServiceCall) -> None:
 async def _delete(call: ServiceCall) -> None:
     coordinator, group = _target(call)
     await coordinator.async_delete_program(group.type, call.data[ATTR_PROGRAM])
+
+
+async def _run_effect(call: ServiceCall) -> None:
+    coordinator, group = _target(call)
+    effect = {name: eid for eid, name in EFFECTS.items()}[call.data[ATTR_EFFECT]]
+    await coordinator.async_run_effect(
+        group.gid,
+        effect,
+        call.data[ATTR_DURATION],
+        EFFECT_FREQUENCIES[call.data[ATTR_FREQUENCY]],
+    )
+
+
+async def _stop_effect(call: ServiceCall) -> None:
+    coordinator, group = _target(call)
+    await coordinator.async_stop_effect(group.gid)

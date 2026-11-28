@@ -43,8 +43,16 @@ MAX_PROGRAMS_PER_TYPE = 11
 # Effect ids used in program points (eid); -1 = no effect.
 EFFECTS: dict[int, str] = {0: "thunderstorm", 1: "clouds", 2: "rainbow", 3: "aurora"}
 EFFECT_TYPES: dict[int, tuple[int, ...]] = {2: (1,)}  # rainbow: Tuna Blue only
+EFFECT_NONE = -1
+
+
+def effects_for_type(type_: int) -> dict[int, str]:
+    """Effects a lamp type can show (id -> name)."""
+    return {eid: name for eid, name in EFFECTS.items() if type_ in EFFECT_TYPES.get(eid, (type_,))}
+
+
 EFFECT_DURATIONS = range(30, 301, 30)  # seconds
-# Effect frequency: 0 = often, 1 = medium, 2 = rarely (the effect runs faster
+# Effect frequency: 0 = often, 1 = occasionally, 2 = rarely (the effect runs faster
 # or slower; see docs/PROTOCOL.md).
 EFFECT_FREQS = range(3)
 # Highest raw value per channel: the dongle accepts 0-255 for channels 1 and 2
@@ -109,6 +117,12 @@ class Group:
     lamp_count: int
     paused: bool
     ui: tuple[int, ...]
+    effect: int = EFFECT_NONE  # eid of a running effect (dtype 101), as sent
+
+    @property
+    def effect_running(self) -> bool:
+        """An effect plays only on a paused group in manual mode."""
+        return self.effect >= 0 and self.paused and self.is_manual
 
     @property
     def is_manual(self) -> bool:
@@ -130,6 +144,7 @@ class Group:
             lamp_count=int(raw.get("hasLamps", 0)),
             paused=bool(raw.get("pause", 0)),
             ui=tuple(ui),
+            effect=int(raw.get("eid", EFFECT_NONE)),
         )
 
 
@@ -392,6 +407,22 @@ class KessilDongle:
     async def run_program(self, gid: int, pid: int) -> None:
         """dtype 100 – run a program; pid 0 switches the group to manual."""
         await self.request(100, {"GID": gid, "PID": pid})
+
+    async def pause_group(self, gid: int, paused: bool) -> None:
+        """dtype 113 – pause or resume a group."""
+        await self.request(113, {"GID": gid, "pause": 1 if paused else 0})
+
+    async def run_effect(self, gid: int, effect: int, freq: int, duration: int) -> None:
+        """dtype 101 – play an effect now (only visible on a paused manual group).
+
+        The dongle reads the frequency from the effect id (effect + 100 * freq).
+        """
+        await self.request(
+            101, {"GID": gid, "EID": effect + 100 * freq, "FREQ": freq, "duration": duration}
+        )
+
+    async def stop_effect(self, gid: int) -> None:
+        await self.request(101, {"GID": gid, "EID": EFFECT_NONE, "FREQ": 0, "duration": 0})
 
     async def save_program(self, program: Program) -> None:
         """dtype 107 – create or overwrite a program.

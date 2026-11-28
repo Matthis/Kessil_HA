@@ -21,8 +21,9 @@ Per lamp group on the dongle:
 | `select` Mode | `Manual` or one of the programs stored on the dongle |
 | `sensor` Lamps | Number of lamps in the group (diagnostic) |
 
-Plus one overheat status sensor per lamp (diagnostic), and actions to back up,
-save, rename and delete the dongle's programs (see [Program management](#program-management)).
+Plus one overheat status sensor per lamp (diagnostic), actions to back up,
+save, rename and delete the dongle's programs (see [Program management](#program-management)),
+and [effects](#effects) that play right now.
 
 **On/off** shows the operating state rather than a power switch:
 
@@ -89,6 +90,9 @@ automatically through the light's device.
   the color temperature slider shows the range (warm 6000 K – 9000 K cool); other
   lamp types get a neutral "Spectrum" slider. Moving one switches
   to manual mode, starting from the manual values stored in the dongle.
+- In manual mode, effect buttons below the sliders play a thunderstorm, clouds
+  or aurora right now, with a duration (30 s – 5 min) and a frequency (often,
+  occasionally, rarely). Tap the running effect to stop it.
 - The pencil at the end of the mode buttons opens the program list instead of
   the sliders: rename, duplicate and delete programs (presets are read-only),
   download a backup as a JSON file, and import a program or a backup from a
@@ -121,6 +125,32 @@ The file uses the dongle's program format (points with `minutes`, `UI`, `eid`,
 `duration`, `freq`); upload it with the `save_program` action (see below). Adapt it with
 `scripts/natural_day.py` (day start/end and the shape table at the top; channel
 amounts are scaled to a reference program) and draw it with `scripts/plot_program.py`.
+
+## Effects
+
+Effects can play right now, independent of the daily program:
+
+| How | Example |
+|---|---|
+| Card | Effect buttons below the sliders (manual mode only) |
+| Light entity | `light.turn_on` with `effect: thunderstorm` (2 minutes) |
+| Action | `kessil_dongle.run_effect` with `effect`, `duration` (10–300 s) and `frequency` (`often`, `occasionally`, `rarely`); `kessil_dongle.stop_effect` |
+
+The dongle shows these effects only on a paused group in manual mode, so the
+integration switches the group to manual and pauses it while the effect plays.
+Afterwards it restores the program that ran before (or the manual values);
+if Home Assistant restarts in between, this happens after the restart. Moving a
+slider or choosing a program ends the effect. Effects at a fixed time of day
+belong in a program (curve editor or `save_program`).
+
+```yaml
+action: kessil_dongle.run_effect
+data:
+  entity_id: light.kessil_group_tuna_sun
+  effect: thunderstorm
+  duration: 180
+  frequency: occasionally
+```
 
 ## Program management
 
@@ -164,7 +194,7 @@ data:
 | `minutes` | Minutes after midnight (dongle time zone) |
 | `UI` | 5 channel values; Tuna Sun: intensity 0–255, color temperature 0–255, unused, red 0–100, amber 0–100 |
 | `eid` | Optional effect at this point: `0` thunderstorm, `1` clouds, `3` aurora, `2` rainbow (Tuna Blue only) |
-| `duration`, `freq` | Effect length (30–300 s, steps of 30) and frequency (`0` often, `1` medium, `2` rarely) |
+| `duration`, `freq` | Effect length (30–300 s, steps of 30) and frequency (`0` often, `1` occasionally, `2` rarely) |
 
 The output of `export_programs` uses the same point format, so an exported
 program can be saved again as it is. The new program appears in the mode

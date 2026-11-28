@@ -16,10 +16,14 @@
  * The curve button of a program opens the editor: drag points in time or value,
  * tap the chart to add a point, set channel values and effects per point, then
  * save (or save as a new program). Presets can only be saved as a new program.
+ *
+ * In manual mode, effect buttons below the sliders play an effect now
+ * (thunderstorm, clouds, aurora) via the run_effect action; tapping the running
+ * effect stops it. Effects in a daily program are set in the curve editor.
  */
 
 const DOMAIN = "kessil_dongle";
-const CARD_VERSION = "0.3.1";
+const CARD_VERSION = "0.4.0";
 
 const CHANNELS = [
   { key: "intensity", label: { de: "Intensität", en: "Intensity" }, track: "linear-gradient(90deg,#16202c,#4fc3f7)", index: 0 },
@@ -99,7 +103,7 @@ class KessilCard extends HTMLElement {
   /** True while the user types in the program panel (don't re-render then). */
   _editing() {
     const el = this.shadowRoot?.activeElement;
-    return !!el && el.tagName === "INPUT" && el.type === "text";
+    return !!el && ((el.tagName === "INPUT" && el.type === "text") || el.tagName === "SELECT");
   }
 
   // ---- entity lookup ------------------------------------------------------
@@ -129,7 +133,9 @@ class KessilCard extends HTMLElement {
       this._lang(),
       ids.map((id) => {
         const s = this._hass.states[id];
-        return s ? [s.state, s.attributes.brightness, s.attributes.programs ? Object.keys(s.attributes.programs) : 0] : null;
+        return s
+          ? [s.state, s.attributes.brightness, s.attributes.programs ? Object.keys(s.attributes.programs) : 0, s.attributes.effect, s.attributes.effect_end]
+          : null;
       }),
     ]);
   }
@@ -218,6 +224,74 @@ class KessilCard extends HTMLElement {
       this._pm.message = { error: true, text: `${t("Datei nicht lesbar", "Cannot read file")}: ${err.message}` };
     }
     this._render();
+  }
+
+  // ---- effects -------------------------------------------------------------
+
+  /** Effect buttons for manual mode, with duration and frequency. */
+  _effectBar(t, lang, light) {
+    const list = light.attributes.effect_list || [];
+    if (!list.length) return "";
+    const fx = (this._fx ||= { duration: 120, frequency: "often", error: null });
+    const running = light.attributes.effect;
+    let ends = "";
+    if (running && light.attributes.effect_end) {
+      ends = new Date(light.attributes.effect_end).toLocaleTimeString(lang === "de" ? "de-DE" : "en-US", { hour: "2-digit", minute: "2-digit" });
+    }
+    const name = (e) => (EFFECT_NAMES[e] || { de: e, en: e })[lang];
+    const option = (v, label, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
+    return `
+      <div class="fx-bar">
+        <div class="fx-label">${t("Effekt", "Effect")}${running && ends ? ` <span class="fx-until">· ${escapeHtml(name(running))} ${t("bis", "until")} ${ends}</span>` : ""}</div>
+        <div class="fx-buttons">
+          ${list
+            .map(
+              (e) => `<button class="fx-btn ${e === running ? "on" : ""}" data-fx="${e}" ${fx.busy ? "disabled" : ""}
+                        title="${e === running ? t("Beenden", "Stop") : t("Starten", "Start")}">${EFFECT_ICONS[e] || BOLT_ICON}<span>${escapeHtml(name(e))}</span></button>`
+            )
+            .join("")}
+        </div>
+        <div class="fx-opts">
+          <label>${t("Dauer", "Duration")}
+            <select data-fx-opt="duration">${[[30, "30 s"], [60, "1 min"], [120, "2 min"], [180, "3 min"], [300, "5 min"]].map(([v, l]) => option(v, l, fx.duration)).join("")}</select></label>
+          <label>${t("Häufigkeit", "Frequency")}
+            <select data-fx-opt="frequency">${[["often", t("häufig", "often")], ["occasionally", t("gelegentlich", "occasionally")], ["rarely", t("selten", "rarely")]].map(([v, l]) => option(v, l, fx.frequency)).join("")}</select></label>
+        </div>
+        ${fx.error ? `<div class="message err">${escapeHtml(fx.error)}</div>` : ""}
+      </div>`;
+  }
+
+  _bindEffectBar() {
+    const root = this.shadowRoot.querySelector(".fx-bar");
+    if (!root) return;
+    const fx = this._fx;
+    root.querySelectorAll("select[data-fx-opt]").forEach((sel) =>
+      sel.addEventListener("change", () => {
+        const key = sel.dataset.fxOpt;
+        fx[key] = key === "duration" ? Number(sel.value) : sel.value;
+      })
+    );
+    root.querySelectorAll("[data-fx]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const stop = btn.classList.contains("on");
+        fx.error = null;
+        fx.busy = true;
+        this._render();
+        try {
+          await this._hass.callService(
+            DOMAIN,
+            stop ? "stop_effect" : "run_effect",
+            stop
+              ? { entity_id: this._config.entity }
+              : { entity_id: this._config.entity, effect: btn.dataset.fx, duration: fx.duration, frequency: fx.frequency }
+          );
+        } catch (err) {
+          fx.error = err.message || String(err);
+        }
+        fx.busy = false;
+        this._render();
+      })
+    );
   }
 
   // ---- curve editor --------------------------------------------------------
@@ -461,7 +535,7 @@ class KessilCard extends HTMLElement {
           <select class="ed-eid">${effects.map(([v, l]) => `<option value="${v}" ${v === p.eid ? "selected" : ""}>${l}</option>`).join("")}</select>
           ${p.eid >= 0 ? `
             <select class="ed-dur" title="${t("Dauer", "Duration")}">${durations.join("")}</select>
-            <select class="ed-freq" title="${t("Häufigkeit", "Frequency")}">${[t("oft", "often"), t("mittel", "medium"), t("wenig", "rarely")].map((l, f) => `<option value="${f}" ${f === p.freq ? "selected" : ""}>${t("Häufigkeit", "Frequency")}: ${l}</option>`).join("")}</select>` : ""}
+            <select class="ed-freq" title="${t("Häufigkeit", "Frequency")}">${[t("häufig", "often"), t("gelegentlich", "occasionally"), t("selten", "rarely")].map((l, f) => `<option value="${f}" ${f === p.freq ? "selected" : ""}>${t("Häufigkeit", "Frequency")}: ${l}</option>`).join("")}</select>` : ""}
         </div>`;
       bindDetail();
     };
@@ -999,12 +1073,13 @@ class KessilCard extends HTMLElement {
           ${curve ? this._lightAmountBadge(curve, lang, t) : ""}
         </div>
 
-        ${modes ? `<div class="modes">${modes}<button class="icon edit-programs ${this._pm ? "active" : ""}" data-open-programs title="${t("Programme verwalten", "Manage programs")}">${PENCIL_ICON}</button></div>` : ""}
+        ${modes ? `<div class="modes">${modes}<span class="mode-tools">
+          <button class="icon ${this._pm ? "active" : ""}" data-open-programs title="${t("Programme verwalten", "Manage programs")}">${PENCIL_ICON}</button></span></div>` : ""}
 
         ${this._pm?.editor ? this._editorHtml(t, lang) : `
         ${curve ? this._curveSvg(curve, curveName, t) : ""}
 
-        ${this._pm ? this._programPanel(t, isManual ? null : modeState?.attributes.program_id) : `<div class="sliders">${sliders}</div>`}`}
+        ${this._pm ? this._programPanel(t, isManual ? null : modeState?.attributes.program_id) : `<div class="sliders">${sliders}</div>${isManual ? this._effectBar(t, lang, light) : ""}`}`}
       </ha-card>`;
 
     this.shadowRoot.querySelector("[data-open-programs]")?.addEventListener("click", () => {
@@ -1013,6 +1088,7 @@ class KessilCard extends HTMLElement {
         this._render();
       } else this._openPrograms();
     });
+    this._bindEffectBar();
     if (this._pm?.editor) this._bindEditor(t, lang);
     else if (this._pm) this._bindProgramPanel(t);
 
@@ -1126,6 +1202,19 @@ const STORM_ICON = `<svg viewBox="0 0 24 22" aria-hidden="true">
         stroke="var(--card-background-color, #fff)" stroke-width="0.8" stroke-linejoin="round"/>
 </svg>`;
 
+const BOLT_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 5 13.5h5.5L9 22l9.5-12.5H13z" fill="currentColor"/></svg>`;
+const CLOUD_ICON = `<svg viewBox="0 0 24 22" aria-hidden="true"><path d="M6.5 18a4.6 4.6 0 0 1-.5-9.17A6.1 6.1 0 0 1 17.7 7.5 4.4 4.4 0 0 1 18 18z"
+  fill="var(--secondary-text-color, #8a8a8a)" opacity="0.85"/></svg>`;
+const AURORA_ICON = `<svg viewBox="0 0 24 22" aria-hidden="true" fill="none" stroke-linecap="round" stroke-width="2.2">
+  <path d="M2 15c4-6 7 2 11-4s6-3 9-6" stroke="#3ddc97"/><path d="M2 19c4-5 7 1 11-3s6-2 9-4" stroke="#7c6cf2" opacity="0.85"/></svg>`;
+const RAINBOW_ICON = `<svg viewBox="0 0 24 22" aria-hidden="true" fill="none" stroke-width="2.2">
+  <path d="M3 18a9 9 0 0 1 18 0" stroke="#e53935"/><path d="M6 18a6 6 0 0 1 12 0" stroke="#fdd835"/><path d="M9 18a3 3 0 0 1 6 0" stroke="#1e88e5"/></svg>`;
+const EFFECT_NAMES = {
+  thunderstorm: { de: "Gewitter", en: "Thunderstorm" },
+  clouds: { de: "Wolken", en: "Clouds" },
+  aurora: { de: "Polarlicht", en: "Aurora" },
+  rainbow: { de: "Regenbogen", en: "Rainbow" },
+};
 const svgIcon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" fill="currentColor"/></svg>`;
 // Simple original glyphs (pencil, copy, trash, lock, close, download, upload).
 const PENCIL_ICON = svgIcon("M4 17.2V20h2.8L17.6 9.2l-2.8-2.8zM19.7 7.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8z");
@@ -1140,6 +1229,8 @@ const lockInline = () => `<span class="lock">${LOCK_ICON}</span> `;
 const CLOSE_ICON = svgIcon("M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z");
 const DOWNLOAD_ICON = svgIcon("M11 4h2v8.2l3.3-3.3 1.4 1.4L12 16l-5.7-5.7 1.4-1.4 3.3 3.3zM5 18h14v2H5z");
 const UPLOAD_ICON = svgIcon("M11 16h2V7.8l3.3 3.3 1.4-1.4L12 4 6.3 9.7l1.4 1.4L11 7.8zM5 18h14v2H5z");
+
+const EFFECT_ICONS = { thunderstorm: STORM_ICON, clouds: CLOUD_ICON, aurora: AURORA_ICON, rainbow: RAINBOW_ICON };
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -1192,7 +1283,21 @@ const STYLE = `
   .curve .effect-icon { position: absolute; top: 0; width: 24px; height: 22px; transform: translateX(-50%); }
   .curve .effect-icon svg { width: 100%; height: 100%; display: block; }
 
-  .modes .edit-programs { margin-left: auto; }
+  .mode-tools { margin-left: auto; display: inline-flex; gap: 2px; }
+  .fx-bar { margin-top: 16px; }
+  .fx-label { font-size: 0.9em; color: var(--secondary-text-color); }
+  .fx-until { color: #c98a00; }
+  .fx-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .fx-btn { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 0.85em; cursor: pointer;
+            border: 1px solid var(--divider-color); background: none; color: var(--primary-text-color);
+            border-radius: 16px; padding: 4px 12px 4px 8px; }
+  .fx-btn svg { width: 22px; height: 20px; }
+  .fx-btn.on { border-color: #f5b301; background: rgba(245,179,1,0.16); }
+  .fx-btn:disabled { opacity: 0.5; cursor: default; }
+  .fx-opts { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 0.8em; color: var(--secondary-text-color); }
+  .fx-opts label { display: inline-flex; align-items: center; gap: 6px; }
+  .fx-opts select { font: inherit; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--divider-color);
+                    background: var(--card-background-color, #fff); color: var(--primary-text-color); }
   button.icon { border: none; background: none; color: var(--secondary-text-color); padding: 4px; border-radius: 50%;
                 width: 30px; height: 30px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
   button.icon svg { width: 18px; height: 18px; }

@@ -50,6 +50,20 @@
       "overheat": {
         "name": "Overheat status lamp {lamp}"
       }
+    },
+    "light": {
+      "group": {
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "thunderstorm": "Thunderstorm",
+              "clouds": "Clouds",
+              "aurora": "Aurora",
+              "rainbow": "Rainbow"
+            }
+          }
+        }
+      }
     }
   },
   "services": {
@@ -77,7 +91,7 @@
         },
         "points": {
           "name": "Points",
-          "description": "2–20 points: minutes after midnight, UI (5 channel values), optional eid (effect: 0 thunderstorm, 1 clouds, 2 rainbow, 3 aurora), duration (30–300 s) and freq (frequency: 0 often, 1 medium, 2 rarely). At least one point needs intensity 0."
+          "description": "2–20 points: minutes after midnight, UI (5 channel values), optional eid (effect: 0 thunderstorm, 1 clouds, 2 rainbow, 3 aurora), duration (30–300 s) and freq (frequency: 0 often, 1 occasionally, 2 rarely). At least one point needs intensity 0."
         }
       }
     },
@@ -111,6 +125,55 @@
           "name": "Program",
           "description": "Name of the program to delete."
         }
+      }
+    },
+    "run_effect": {
+      "name": "Run effect",
+      "description": "Plays an effect now (e.g. a thunderstorm). The group is paused in manual mode while it plays; afterwards the previous program (or manual mode) is restored.",
+      "fields": {
+        "entity_id": {
+          "name": "Lamp group",
+          "description": "Light entity of the Kessil lamp group."
+        },
+        "effect": {
+          "name": "Effect",
+          "description": "Thunderstorm, clouds, aurora (rainbow: Tuna Blue only)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long the effect plays (10–300 s)."
+        },
+        "frequency": {
+          "name": "Frequency",
+          "description": "How often the effect changes, e.g. lightning: often, occasionally or rarely."
+        }
+      }
+    },
+    "stop_effect": {
+      "name": "Stop effect",
+      "description": "Stops a running effect and restores the previous program (or manual mode).",
+      "fields": {
+        "entity_id": {
+          "name": "Lamp group",
+          "description": "Light entity of the Kessil lamp group."
+        }
+      }
+    }
+  },
+  "selector": {
+    "effect": {
+      "options": {
+        "thunderstorm": "Thunderstorm",
+        "clouds": "Clouds",
+        "aurora": "Aurora",
+        "rainbow": "Rainbow"
+      }
+    },
+    "frequency": {
+      "options": {
+        "often": "Often",
+        "occasionally": "Occasionally",
+        "rarely": "Rarely"
       }
     }
   }

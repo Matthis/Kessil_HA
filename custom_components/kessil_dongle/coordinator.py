@@ -5,11 +5,14 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -22,11 +25,24 @@ from .api import (
     KessilError,
     Program,
     SystemInfo,
+    effects_for_type,
     is_preset,
     parse_points,
     validate_name,
 )
-from .const import DOMAIN, SCAN_INTERVAL, SLOW_REFRESH_EVERY
+from .const import (
+    DOMAIN,
+    EFFECT_MAX_DURATION,
+    EFFECT_MIN_DURATION,
+    EFFECT_RESTORE_DELAY,
+    EFFECT_RETRY_DELAY,
+    SCAN_INTERVAL,
+    SLOW_REFRESH_EVERY,
+)
+
+# Group "pid" used while an effect plays (manual, as the dongle reports it)
+EFFECT_PID = -1
+STORE_VERSION = 1
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,6 +95,13 @@ class KessilCoordinator(DataUpdateCoordinator[KessilData]):
         )
         self.client = client
         self._polls = 0
+        # Effects started from HA: gid -> {"restore": pid or None, "until": timestamp}.
+        # Kept in storage so the previous mode is restored after an HA restart.
+        self._store: Store[dict[str, dict[str, Any]]] = Store(
+            hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}.effects"
+        )
+        self._effects: dict[int, dict[str, Any]] = {}
+        self._effect_timers: dict[int, CALLBACK_TYPE] = {}
 
     async def _async_update_data(self) -> KessilData:
         try:
@@ -115,6 +138,131 @@ class KessilCoordinator(DataUpdateCoordinator[KessilData]):
 
     # --- write helpers used by the entities ---------------------------------
 
+    # --- effects (dtype 101) ---------------------------------------------------
+
+    def effect_info(self, gid: int) -> dict[str, Any] | None:
+        return self._effects.get(gid)
+
+    async def async_load_effects(self) -> None:
+        """Restore groups whose effect ended while HA was not running."""
+        stored = await self._store.async_load() or {}
+        self._effects = {int(gid): info for gid, info in stored.items()}
+        now = dt_util.utcnow().timestamp()
+        for gid, info in self._effects.items():
+            self._schedule_restore(gid, max(0.0, info["until"] - now) + EFFECT_RESTORE_DELAY)
+
+    @callback
+    def async_cancel_effect_timers(self) -> None:
+        for cancel in self._effect_timers.values():
+            cancel()
+        self._effect_timers.clear()
+
+    async def async_run_effect(self, gid: int, effect: int, duration: int, freq: int) -> None:
+        """Play an effect now and restore the previous mode afterwards.
+
+        The dongle shows effects only on a paused group in manual mode, so the
+        group is switched to manual and paused first. The program that ran
+        before (or manual) is restored when the effect ends.
+        """
+        group = self.data.groups[gid]
+        if effect not in effects_for_type(group.type):
+            raise HomeAssistantError("This effect is not available for this lamp type")
+        if not EFFECT_MIN_DURATION <= duration <= EFFECT_MAX_DURATION:
+            raise HomeAssistantError(
+                f"Effect duration must be {EFFECT_MIN_DURATION}-{EFFECT_MAX_DURATION} seconds"
+            )
+        if gid in self._effects:
+            restore = self._effects[gid]["restore"]
+        else:
+            restore = None if group.is_manual else group.pid
+        try:
+            if group.pid != EFFECT_PID:
+                await self.client.run_program(gid, EFFECT_PID)
+            if not group.paused:
+                await self.client.pause_group(gid, True)
+            await self.client.run_effect(gid, effect, freq, duration)
+        except KessilError as err:
+            await self._restore_after_effect(gid, restore, retry=False)
+            raise HomeAssistantError(f"Kessil dongle: {err}") from err
+        self._effects[gid] = {
+            "restore": restore,
+            "until": dt_util.utcnow().timestamp() + duration,
+            "effect": effect,
+        }
+        await self._save_effects()
+        self._schedule_restore(gid, duration + EFFECT_RESTORE_DELAY)
+        await self._refresh_group(gid)
+
+    async def async_stop_effect(self, gid: int) -> None:
+        """Stop an effect now and restore the previous mode."""
+        info = self._effects.get(gid)
+        await self._end_effect(gid, info["restore"] if info else None)
+
+    def _schedule_restore(self, gid: int, delay: float) -> None:
+        if cancel := self._effect_timers.pop(gid, None):
+            cancel()
+
+        async def _fire(_now: datetime) -> None:
+            self._effect_timers.pop(gid, None)
+            info = self._effects.get(gid)
+            if info is not None:
+                await self._end_effect(gid, info["restore"], retry=True)
+
+        self._effect_timers[gid] = async_call_later(self.hass, delay, _fire)
+
+    async def _end_effect(self, gid: int, restore: int | None, *, retry: bool = False) -> None:
+        if cancel := self._effect_timers.pop(gid, None):
+            cancel()
+        ok = await self._restore_after_effect(gid, restore, retry=retry)
+        if ok:
+            self._effects.pop(gid, None)
+            await self._save_effects()
+        await self._refresh_group(gid)
+        if not ok and not retry:
+            raise HomeAssistantError("Kessil dongle: could not end the effect")
+
+    async def _restore_after_effect(self, gid: int, restore: int | None, *, retry: bool) -> bool:
+        """Stop the effect, resume the group, run the previous program or manual."""
+        try:
+            await self.client.stop_effect(gid)
+            await self.client.pause_group(gid, False)
+            if restore is not None and restore > 0:
+                await self.client.run_program(gid, restore)
+            else:
+                group = self.data.groups.get(gid)
+                if group is not None:
+                    await self.client.set_manual(gid, group.ui, save=True)
+        except KessilError as err:
+            _LOGGER.warning("Could not restore Kessil group %s after an effect: %s", gid, err)
+            if retry:
+                self._schedule_restore(gid, EFFECT_RETRY_DELAY)
+            return False
+        return True
+
+    async def _leave_effect(self, gid: int) -> None:
+        """Before a manual or program change: stop a running effect, resume."""
+        group = self.data.groups[gid]
+        if gid not in self._effects and not group.paused:
+            return
+        if cancel := self._effect_timers.pop(gid, None):
+            cancel()
+        await self.client.stop_effect(gid)
+        if group.paused:
+            await self.client.pause_group(gid, False)
+        self._effects.pop(gid, None)
+        await self._save_effects()
+        self._store_group(replace(group, paused=False, effect=-1))
+
+    async def _save_effects(self) -> None:
+        await self._store.async_save({str(gid): info for gid, info in self._effects.items()})
+
+    async def _refresh_group(self, gid: int) -> None:
+        try:
+            group = await self.client.get_group(gid)
+        except KessilError:
+            return
+        self._store_group(group)
+
     async def async_set_channels(self, gid: int, changes: dict[int, int]) -> None:
         """Switch the group to manual (if needed) and set channel values.
 
@@ -127,15 +275,18 @@ class KessilCoordinator(DataUpdateCoordinator[KessilData]):
         for idx, value in changes.items():
             ui[idx] = max(0, min(255, int(value)))
         try:
+            await self._leave_effect(gid)
             if not group.is_manual:
                 await self.client.run_program(gid, MANUAL_PID)
             await self.client.set_manual(gid, ui, save=True)
         except KessilError as err:
             raise HomeAssistantError(f"Kessil dongle: {err}") from err
+        group = self.data.groups[gid]
         self._store_group(replace(group, pid=MANUAL_PID, ui=tuple(ui)))
 
     async def async_run_program(self, gid: int, pid: int) -> None:
         try:
+            await self._leave_effect(gid)
             await self.client.run_program(gid, pid)
             group = await self.client.get_group(gid)
         except KessilError as err:

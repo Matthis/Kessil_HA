@@ -387,3 +387,128 @@ async def test_action_needs_kessil_entity(hass: HomeAssistant, fake) -> None:
                 blocking=True,
                 return_response=True,
             )
+
+
+# --- effects -------------------------------------------------------------------
+
+
+def _effect_ok(fake) -> None:
+    _ok(fake, 101, 113)
+
+
+def _writes(fake) -> list[tuple[int, dict]]:
+    return [(r["dtype"], r["data"]) for r in fake.requests if r["dtype"] in (3, 100, 101, 113)]
+
+
+async def test_run_effect_then_restore_program(hass: HomeAssistant, fake, freezer) -> None:
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    _effect_ok(fake)
+    async with fake:
+        await setup(hass, fake)
+        fake.requests.clear()
+        await hass.services.async_call(
+            DOMAIN,
+            "run_effect",
+            {
+                "entity_id": LIGHT,
+                "effect": "thunderstorm",
+                "duration": 60,
+                "frequency": "occasionally",
+            },
+            blocking=True,
+        )
+        assert _writes(fake) == [
+            (100, {"GID": 2, "PID": -1}),
+            (113, {"GID": 2, "pause": 1}),
+            (101, {"GID": 2, "EID": 100, "FREQ": 1, "duration": 60}),
+        ]
+        fake.requests.clear()
+        freezer.tick(63)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert _writes(fake) == [
+            (101, {"GID": 2, "EID": -1, "FREQ": 0, "duration": 0}),
+            (113, {"GID": 2, "pause": 0}),
+            (100, {"GID": 2, "PID": 3}),  # "Default" ran before
+        ]
+
+
+async def test_light_effect_and_stop_in_manual(hass: HomeAssistant, fake) -> None:
+    _effect_ok(fake)
+    manual = fake.responses[(102, 2)].replace('"pid":3', '"pid":-1')
+    fake.responses[(102, 2)] = manual
+    async with fake:
+        await setup(hass, fake)
+        assert "thunderstorm" in hass.states.get(LIGHT).attributes["effect_list"]
+        assert "rainbow" not in hass.states.get(LIGHT).attributes["effect_list"]
+        # the dongle reports the running effect on the paused group
+        fake.responses[(102, 2)] = manual.replace('"eid":-1', '"eid":3').replace(
+            '"pause":0', '"pause":1'
+        )
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": LIGHT, "effect": "aurora"}, blocking=True
+        )
+        state = hass.states.get(LIGHT)
+        assert state.attributes["effect"] == "aurora"
+        assert state.attributes["effect_end"] is not None
+        fake.requests.clear()
+        fake.responses[(102, 2)] = manual
+        await hass.services.async_call(DOMAIN, "stop_effect", {"entity_id": LIGHT}, blocking=True)
+        writes = _writes(fake)
+        assert writes[:2] == [
+            (101, {"GID": 2, "EID": -1, "FREQ": 0, "duration": 0}),
+            (113, {"GID": 2, "pause": 0}),
+        ]
+        assert writes[2][0] == 3  # manual mode with the stored values
+        assert hass.states.get(LIGHT).attributes["effect"] is None
+
+
+async def test_restore_after_restart(hass: HomeAssistant, fake, hass_storage) -> None:
+    """An effect that ended while HA was down: the previous program comes back."""
+    _effect_ok(fake)
+    async with fake:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="DONGLE0001",
+            data={CONF_HOST: "127.0.0.1", CONF_PORT: fake.port},
+        )
+        hass_storage[f"{DOMAIN}.{entry.entry_id}.effects"] = {
+            "version": 1,
+            "key": f"{DOMAIN}.{entry.entry_id}.effects",
+            "data": {"2": {"restore": 3, "until": 0, "effect": 0}},
+        }
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+        await hass.async_block_till_done()
+        assert (100, {"GID": 2, "PID": 3}) in _writes(fake)
+
+
+async def test_slider_during_effect_resumes_group(hass: HomeAssistant, fake) -> None:
+    _effect_ok(fake)
+    fake.responses[(102, 2)] = (
+        fake.responses[(102, 2)]
+        .replace('"pid":3', '"pid":-1')
+        .replace('"eid":-1', '"eid":0')
+        .replace('"pause":0', '"pause":1')
+    )
+    async with fake:
+        await setup(hass, fake)
+        fake.requests.clear()
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": f"number.{PREFIX}_intensity", "value": 50},
+            blocking=True,
+        )
+        writes = _writes(fake)
+        assert writes[0] == (101, {"GID": 2, "EID": -1, "FREQ": 0, "duration": 0})
+        assert writes[1] == (113, {"GID": 2, "pause": 0})
+        assert writes[-1][0] == 3
