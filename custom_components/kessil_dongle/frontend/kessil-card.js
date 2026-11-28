@@ -19,7 +19,7 @@
  */
 
 const DOMAIN = "kessil_dongle";
-const CARD_VERSION = "0.3.0";
+const CARD_VERSION = "0.3.1";
 
 const CHANNELS = [
   { key: "intensity", label: { de: "Intensität", en: "Intensity" }, track: "linear-gradient(90deg,#16202c,#4fc3f7)", index: 0 },

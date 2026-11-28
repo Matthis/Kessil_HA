@@ -203,6 +203,12 @@ uv pip install --python .venv -r requirements_test.txt
 Tests run against a fake dongle (recorded, anonymised responses in
 `tests/fixtures/`) and a real Home Assistant core – no device needed.
 
+## Thanks
+
+Thanks to [kessil-protocol](https://github.com/nschimme/kessil-protocol) for its
+protocol research, which explained how the dongle plays effects and how the
+channels of the other lamp types are mapped.
+
 ## License
 
 MIT – see [LICENSE](LICENSE).
