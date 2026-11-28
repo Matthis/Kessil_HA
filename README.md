@@ -93,6 +93,12 @@ automatically through the light's device.
   the sliders: rename, duplicate and delete programs (presets are read-only),
   download a backup as a JSON file, and import a program or a backup from a
   file, with a preview of its curve before it is saved to the dongle.
+- The curve button of a program opens the editor: tap a curve to choose the
+  channel, drag its points sideways (time, 5-minute steps) or up and down
+  (value), tap the chart to add a point, and set all channel values and an
+  effect per point below the chart. It shows the daily light amount and the
+  point count (max. 20) live, has undo, and saves the program or a copy under a
+  new name. Presets can only be saved as a new program.
 
 ## Example program: Natural Day
 
@@ -166,9 +172,6 @@ select after a few seconds.
 
 ## Roadmap
 
-- **Program editor in the card**: edit the daily curve of a program directly in
-  the Lovelace card (the actions above already cover saving, renaming and
-  deleting).
 - **Generated daily program**: sunrise and sunset following the real sun times
   and a random midday thunderstorm, written to the dongle once a day (so the
   lamps keep running on their own if Home Assistant is down).

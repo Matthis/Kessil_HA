@@ -12,10 +12,14 @@
  * programs, download a backup and import programs from a JSON file. It uses the
  * integration's actions (export_programs, save_program, rename_program,
  * delete_program); presets are read-only.
+ *
+ * The curve button of a program opens the editor: drag points in time or value,
+ * tap the chart to add a point, set channel values and effects per point, then
+ * save (or save as a new program). Presets can only be saved as a new program.
  */
 
 const DOMAIN = "kessil_dongle";
-const CARD_VERSION = "0.2.1";
+const CARD_VERSION = "0.3.0";
 
 const CHANNELS = [
   { key: "intensity", label: { de: "Intensität", en: "Intensity" }, track: "linear-gradient(90deg,#16202c,#4fc3f7)", index: 0 },
@@ -85,7 +89,7 @@ class KessilCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    if (!this._config) return;
+    if (!this._config || this._pm?.editor) return; // the editor works on its own copy
     const sig = this._computeSignature();
     if (sig === this._signature || this._dragging || this._editing()) return;
     this._signature = sig;
@@ -183,6 +187,7 @@ class KessilCard extends HTMLElement {
       this._pm.message = { error: true, text: err.message || String(err) };
     }
     this._pm.busy = false;
+    if (!this._pm.message?.error) this._pm.editor = null;
     this._render();
   }
 
@@ -213,6 +218,475 @@ class KessilCard extends HTMLElement {
       this._pm.message = { error: true, text: `${t("Datei nicht lesbar", "Cannot read file")}: ${err.message}` };
     }
     this._render();
+  }
+
+  // ---- curve editor --------------------------------------------------------
+
+  /** Channels shown in the editor (index into UI, maximum raw value). */
+  _edChannels() {
+    const tunaSun = this._hass.states[this._config.entity]?.attributes.lamp_type === "Tuna Sun";
+    const ch = (idx, max, color, de, en) => ({ idx, max, color, label: { de, en } });
+    return tunaSun
+      ? [
+          ch(0, 255, "#4fc3f7", "Intensität", "Intensity"),
+          ch(1, 255, "#c9b98a", "Farbtemperatur", "Color temperature"),
+          ch(3, 100, "#e53935", "Rot", "Red"),
+          ch(4, 100, "#f5761a", "Amber", "Amber"),
+        ]
+      : [ch(0, 255, "#4fc3f7", "Intensität", "Intensity"), ch(1, 255, "#c9b98a", "Spektrum", "Spectrum")];
+  }
+
+  _edEffects(t) {
+    const tunaBlue = this._hass.states[this._config.entity]?.attributes.lamp_type === "Tuna Blue";
+    return [
+      [-1, t("Kein Effekt", "No effect")],
+      [0, t("Gewitter", "Thunderstorm")],
+      [1, t("Wolken", "Clouds")],
+      [3, t("Polarlicht", "Aurora")],
+      ...(tunaBlue ? [[2, t("Regenbogen", "Rainbow")]] : []),
+    ];
+  }
+
+  _openEditor(program) {
+    const points = program.points
+      .map((p) => ({ minutes: p.minutes, UI: [...p.UI], eid: p.eid ?? -1, duration: p.duration ?? 30, freq: p.freq ?? 1 }))
+      .sort((a, b) => a.minutes - b.minutes);
+    this._pm.editor = {
+      name: program.name,
+      preset: program.preset,
+      points,
+      sel: 0,
+      ch: 0,
+      history: [],
+      dirty: false,
+      saveAs: program.preset ? `${program.name} 2`.slice(0, MAX_NAME_BYTES) : null,
+      confirm: false,
+    };
+    this._pm.message = null;
+    this._pm.edit = null;
+    this._pm.imports = null;
+    this._edFit();
+    this._render();
+  }
+
+  /** Visible time range: the program's points plus an hour on each side. */
+  _edFit() {
+    const ed = this._pm.editor;
+    const first = ed.points[0].minutes;
+    const last = ed.points[ed.points.length - 1].minutes;
+    let a = Math.max(0, Math.floor((first - 60) / 60) * 60);
+    let b = Math.min(1440, Math.ceil((last + 60) / 60) * 60);
+    if (b - a < 360) {
+      a = Math.min(Math.max(0, Math.round((a + b) / 2 / 60) * 60 - 180), 1080);
+      b = a + 360;
+    }
+    ed.range = [a, b];
+  }
+
+  /** Remember the current points for undo (call before each change). */
+  _edSnap() {
+    const ed = this._pm.editor;
+    ed.history.push(JSON.stringify(ed.points));
+    if (ed.history.length > 50) ed.history.shift();
+    ed.dirty = true;
+    this._pm.message = null;
+  }
+
+  _edError(t) {
+    const ed = this._pm.editor;
+    if (!ed.points.some((p) => p.UI[0] === 0))
+      return t("Mindestens ein Punkt braucht Intensität 0, sonst gehen die Lampen nie aus.", "At least one point needs intensity 0, otherwise the light never goes off.");
+    return "";
+  }
+
+  _editorHtml(t, lang) {
+    const ed = this._pm.editor;
+    const message = this._pm.message
+      ? `<div class="message ${this._pm.message.error ? "err" : "ok"}">${escapeHtml(this._pm.message.text)}</div>`
+      : "";
+    const nameCheck = ed.saveAs !== null ? this._nameCheck(ed.saveAs, t) : null;
+    const footer = ed.confirm
+      ? `<div class="edit danger"><div class="edit-title">${t("Änderungen verwerfen?", "Discard changes?")}</div>
+           <div class="buttons"><button class="btn" data-ed="confirm-no">${t("Weiter bearbeiten", "Keep editing")}</button>
+           <button class="btn danger" data-ed="confirm-yes">${t("Verwerfen", "Discard")}</button></div></div>`
+      : `
+        ${ed.saveAs !== null ? `
+          <div class="edit">
+            <div class="edit-title">${t("Als neues Programm speichern", "Save as a new program")}</div>
+            <input type="text" class="name" value="${escapeHtml(ed.saveAs)}" maxlength="64">
+            <div class="hint name-hint ${nameCheck.err ? "err" : ""}">${nameCheck.err || nameCheck.note}</div>
+          </div>` : ""}
+        <div class="buttons">
+          <button class="btn" data-ed="undo">${UNDO_ICON}${t("Rückgängig", "Undo")}</button>
+          <span class="spacer"></span>
+          <button class="btn" data-ed="close">${t("Abbrechen", "Cancel")}</button>
+          ${ed.saveAs === null
+            ? `<button class="btn" data-ed="save-as">${t("Als neues …", "Save as …")}</button>
+               <button class="btn primary" data-ed="save">${t("Speichern", "Save")}</button>`
+            : `<button class="btn primary" data-ed="save-new">${t("Speichern", "Save")}</button>`}
+        </div>`;
+    return `
+      <div class="editor">
+        <div class="programs-head">
+          <span>${ed.preset ? lockInline() : ""}${escapeHtml(ed.name)}</span>
+          <button class="icon" data-ed="close" title="${t("Schließen", "Close")}">${CLOSE_ICON}</button>
+        </div>
+        ${ed.preset ? `<div class="hint">${t("Voreinstellung: Änderungen lassen sich nur als neues Programm speichern.", "Preset: changes can only be saved as a new program.")}</div>` : ""}
+        <div class="ed-chart-wrap"><svg class="ed-chart"></svg></div>
+        <div class="hint">${t("Kurve antippen, um sie zu wählen. Punkte ziehen: waagerecht = Uhrzeit, senkrecht = Wert. Tippen auf die gewählte Kurve oder eine freie Stelle fügt einen Punkt hinzu.", "Tap a curve to choose it. Drag points: sideways = time, up/down = value. Tap the chosen curve or an empty spot to add a point.")}</div>
+        <div class="ed-status"></div>
+        ${message}
+        <div class="ed-detail"></div>
+        ${footer}
+      </div>`;
+  }
+
+  _bindEditor(t, lang) {
+    const root = this.shadowRoot.querySelector(".editor");
+    const ed = this._pm.editor;
+    const svg = root.querySelector(".ed-chart");
+    const channels = this._edChannels();
+    const geo = () => {
+      const W = svg.clientWidth || 320;
+      const H = svg.clientHeight || 220;
+      const L = 34, R = 12, T = 24, B = 22;
+      const [a, b] = ed.range;
+      return {
+        W, H, L, R, T, B,
+        x: (m) => L + ((m - a) / (b - a)) * (W - L - R),
+        y: (p) => T + (1 - p / 100) * (H - T - B),
+        min: (px) => a + ((px - L) / (W - L - R)) * (b - a),
+        pct: (py) => (1 - (py - T) / (H - T - B)) * 100,
+      };
+    };
+    const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+    const drawChart = () => {
+      const g = geo();
+      const [a, b] = ed.range;
+      const cp = compact(ed.points);
+      const grid = [0, 25, 50, 75, 100]
+        .map((p) => `<line class="grid" x1="${g.L}" x2="${g.W - g.R}" y1="${g.y(p)}" y2="${g.y(p)}"></line>
+                     <text x="${g.L - 6}" y="${g.y(p) + 4}" text-anchor="end">${p}</text>`)
+        .join("");
+      const step = (b - a) / 60 > 10 || g.W < 420 ? 120 : 60;
+      let ticks = "";
+      for (let m = Math.ceil(a / step) * step; m <= b; m += step)
+        ticks += `<text x="${g.x(m)}" y="${g.H - 6}" text-anchor="middle">${m / 60}</text>`;
+      // inactive curves first, the chosen one on top; inactive ones get a wide
+      // invisible hit line so a tap chooses them
+      const order = channels.map((c, k) => k).filter((k) => k !== ed.ch).concat(ed.ch);
+      const series = order
+        .map((k) => {
+          const c = channels[k];
+          const pts = [];
+          for (let m = a; m <= b; m += 5) pts.push(`${g.x(m).toFixed(1)},${g.y((valueAt(cp, m % 1440, c.idx + 1) * 100) / c.max).toFixed(1)}`);
+          const line = `<polyline points="${pts.join(" ")}" fill="none" stroke="${c.color}" stroke-width="${k === ed.ch ? 2.5 : 1.5}"
+                    opacity="${k === ed.ch ? 1 : 0.5}" ${k === ed.ch ? "" : 'stroke-dasharray="4 3"'} pointer-events="none"></polyline>`;
+          const hit = k === ed.ch ? "" : `<polyline class="hit" data-ch="${k}" points="${pts.join(" ")}"></polyline>`;
+          return line + hit;
+        })
+        .join("");
+      const effects = ed.points
+        .filter((p) => p.eid >= 0)
+        .map((p) => `<line class="effect" x1="${g.x(p.minutes)}" x2="${g.x(p.minutes)}" y1="${g.T}" y2="${g.y(0)}"></line>
+                     <path d="M${g.x(p.minutes) + 1} ${g.T - 18} l-5 9 h4 l-2 7 l7 -10 h-4 l2 -6 z" fill="#f5b301"></path>`)
+        .join("");
+      const c = channels[ed.ch];
+      const sel = ed.points[ed.sel];
+      const handles = ed.points
+        .map((p, i) => {
+          const cx = g.x(p.minutes);
+          const cy = g.y((p.UI[c.idx] * 100) / c.max);
+          return `<g data-i="${i}" class="handle ${i === ed.sel ? "sel" : ""}">
+                    <circle cx="${cx}" cy="${cy}" r="18" fill="transparent"></circle>
+                    <circle cx="${cx}" cy="${cy}" r="${i === ed.sel ? 7 : 5}" fill="${i === ed.sel ? c.color : "var(--card-background-color, #fff)"}" stroke="${c.color}" stroke-width="2"></circle>
+                  </g>`;
+        })
+        .join("");
+      const guide = sel
+        ? `<line class="guide" x1="${g.x(sel.minutes)}" x2="${g.x(sel.minutes)}" y1="${g.T}" y2="${g.y(0)}"></line>
+           <text class="guide-label" x="${g.x(sel.minutes)}" y="${g.T - 8}" text-anchor="middle">${fmt(sel.minutes)}</text>`
+        : "";
+      svg.innerHTML = `${grid}${ticks}${guide}${series}${effects}${handles}`;
+    };
+
+    const drawStatus = () => {
+      let sum = 0;
+      const cp = compact(ed.points);
+      for (let m = 0; m < 1440; m++) sum += valueAt(cp, m + 0.5, 1);
+      const hours = (sum / 255 / 60).toLocaleString(lang === "de" ? "de-DE" : "en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const err = this._edError(t);
+      root.querySelector(".ed-status").innerHTML = `
+        <span class="badge amount">${SUN_ICON}<span>${hours} h</span></span>
+        <span class="badge">${ed.points.length}/${MAX_POINTS} ${t("Punkte", "points")}</span>
+        ${err ? `<div class="hint err">${err}</div>` : ""}`;
+      const undo = root.querySelector('[data-ed="undo"]');
+      if (undo) undo.disabled = !ed.history.length;
+      const save = root.querySelector('[data-ed="save"]');
+      if (save) save.disabled = !!err || !ed.dirty || this._pm.busy;
+      const saveNew = root.querySelector('[data-ed="save-new"]');
+      if (saveNew) saveNew.disabled = !!err || !!this._nameCheck(ed.saveAs || "", t).err || this._pm.busy;
+    };
+
+    const drawDetail = () => {
+      const p = ed.points[ed.sel];
+      const effects = this._edEffects(t);
+      const sliders = channels
+        .map((c, k) => `
+          <label class="ed-ch ${k === ed.ch ? "active" : ""}">
+            <span class="ed-ch-name" data-ed="ch" data-k="${k}"><i class="dot" style="background:${c.color}"></i>${c.label[lang]}</span>
+            <input type="range" min="0" max="${c.max}" step="1" value="${p.UI[c.idx]}" data-k="${k}"
+                   style="--track:linear-gradient(90deg,#2a2f36,${c.color})">
+            <span class="ed-val" data-v="${k}">${Math.round((p.UI[c.idx] * 100) / c.max)} %</span>
+          </label>`)
+        .join("");
+      const durations = [];
+      for (let d = 30; d <= 300; d += 30)
+        durations.push(`<option value="${d}" ${d === p.duration ? "selected" : ""}>${(d / 60).toLocaleString(lang === "de" ? "de-DE" : "en-US")} min</option>`);
+      root.querySelector(".ed-detail").innerHTML = `
+        <div class="ed-point-head">
+          <button class="icon" data-ed="prev" ${ed.sel === 0 ? "disabled" : ""} title="${t("Vorheriger Punkt", "Previous point")}">${PREV_ICON}</button>
+          <span>${t("Punkt", "Point")} ${ed.sel + 1} / ${ed.points.length}</span>
+          <button class="icon" data-ed="next" ${ed.sel === ed.points.length - 1 ? "disabled" : ""} title="${t("Nächster Punkt", "Next point")}">${NEXT_ICON}</button>
+          <input type="time" class="ed-time" step="300" value="${fmt(p.minutes)}">
+          <span class="spacer"></span>
+          <button class="icon" data-ed="del" ${ed.points.length <= 2 ? "disabled" : ""} title="${t("Punkt löschen", "Delete point")}">${TRASH_ICON}</button>
+        </div>
+        ${sliders}
+        <div class="ed-effect">
+          <select class="ed-eid">${effects.map(([v, l]) => `<option value="${v}" ${v === p.eid ? "selected" : ""}>${l}</option>`).join("")}</select>
+          ${p.eid >= 0 ? `
+            <select class="ed-dur" title="${t("Dauer", "Duration")}">${durations.join("")}</select>
+            <select class="ed-freq" title="${t("Häufigkeit", "Frequency")}">${[0, 1, 2].map((f) => `<option value="${f}" ${f === p.freq ? "selected" : ""}>${t("Häufigkeit", "Frequency")} ${f}</option>`).join("")}</select>` : ""}
+        </div>`;
+      bindDetail();
+    };
+
+    const update = (detail = true) => {
+      drawChart();
+      drawStatus();
+      if (detail) drawDetail();
+    };
+
+    const bindDetail = () => {
+      const det = root.querySelector(".ed-detail");
+      const p = ed.points[ed.sel];
+      det.querySelectorAll("input[type=range]").forEach((input) => {
+        let snapped = false;
+        input.addEventListener("input", () => {
+          if (!snapped) {
+            this._edSnap();
+            snapped = true;
+          }
+          const c = channels[Number(input.dataset.k)];
+          p.UI[c.idx] = Number(input.value);
+          det.querySelector(`[data-v="${input.dataset.k}"]`).textContent = `${Math.round((p.UI[c.idx] * 100) / c.max)} %`;
+          update(false);
+        });
+        input.addEventListener("change", () => (snapped = false));
+      });
+      det.querySelector(".ed-time").addEventListener("change", (ev) => {
+        const [h, m] = ev.target.value.split(":").map(Number);
+        if (!Number.isFinite(h) || !Number.isFinite(m)) return;
+        const minutes = Math.min(1435, Math.round((h * 60 + m) / 5) * 5);
+        if (ed.points.some((q) => q !== p && q.minutes === minutes)) {
+          this._pm.message = { error: true, text: t(`Um ${fmt(minutes)} gibt es schon einen Punkt.`, `There is already a point at ${fmt(minutes)}.`) };
+          this._render();
+          return;
+        }
+        this._edSnap();
+        p.minutes = minutes;
+        ed.points.sort((x, y) => x.minutes - y.minutes);
+        ed.sel = ed.points.indexOf(p);
+        if (minutes < ed.range[0] || minutes > ed.range[1]) this._edFit();
+        this._render();
+      });
+      det.querySelector(".ed-eid").addEventListener("change", (ev) => {
+        this._edSnap();
+        p.eid = Number(ev.target.value);
+        if (p.eid >= 0 && (p.duration < 30 || p.duration > 300 || p.duration % 30)) p.duration = 300;
+        if (p.eid >= 0 && ![0, 1, 2].includes(p.freq)) p.freq = 1;
+        update();
+      });
+      det.querySelector(".ed-dur")?.addEventListener("change", (ev) => {
+        this._edSnap();
+        p.duration = Number(ev.target.value);
+        update(false);
+      });
+      det.querySelector(".ed-freq")?.addEventListener("change", (ev) => {
+        this._edSnap();
+        p.freq = Number(ev.target.value);
+        update(false);
+      });
+    };
+
+    // --- chart interaction: drag handles (axis-locked), tap to add a point
+    let drag = null;
+    svg.addEventListener("pointerdown", (ev) => {
+      const rect = svg.getBoundingClientRect();
+      const g = geo();
+      const curve = ev.target.closest("[data-ch]");
+      if (curve) {
+        ed.ch = Number(curve.dataset.ch);
+        update();
+        return;
+      }
+      const hit = ev.target.closest("[data-i]");
+      if (hit) {
+        ed.sel = Number(hit.dataset.i);
+        drag = { i: ed.sel, x0: ev.clientX, y0: ev.clientY, axis: null };
+        svg.setPointerCapture(ev.pointerId);
+        this._dragging = true;
+        ev.preventDefault();
+        update();
+        return;
+      }
+      const minutes = Math.round(g.min(ev.clientX - rect.left) / 5) * 5;
+      if (minutes < ed.range[0] || minutes > Math.min(ed.range[1], 1435)) return;
+      const existing = ed.points.findIndex((p) => p.minutes === minutes);
+      if (existing >= 0) {
+        ed.sel = existing;
+        update();
+        return;
+      }
+      if (ed.points.length >= MAX_POINTS) {
+        this._pm.message = { error: true, text: t(`Höchstens ${MAX_POINTS} Punkte pro Programm.`, `At most ${MAX_POINTS} points per program.`) };
+        this._render();
+        return;
+      }
+      this._edSnap();
+      const cp = compact(ed.points);
+      const point = { minutes, UI: [0, 1, 2, 3, 4].map((k) => Math.round(valueAt(cp, minutes, k + 1))), eid: -1, duration: 30, freq: 1 };
+      ed.points.push(point);
+      ed.points.sort((a, b) => a.minutes - b.minutes);
+      ed.sel = ed.points.indexOf(point);
+      update();
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      if (!drag) return;
+      const dx = ev.clientX - drag.x0;
+      const dy = ev.clientY - drag.y0;
+      if (!drag.axis) {
+        if (Math.hypot(dx, dy) < 6) return;
+        drag.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+        this._edSnap();
+      }
+      const rect = svg.getBoundingClientRect();
+      const g = geo();
+      const p = ed.points[drag.i];
+      if (drag.axis === "x") {
+        const lo = Math.max(drag.i > 0 ? ed.points[drag.i - 1].minutes + 5 : 0, ed.range[0]);
+        const hi = Math.min(drag.i < ed.points.length - 1 ? ed.points[drag.i + 1].minutes - 5 : 1435, ed.range[1]);
+        p.minutes = Math.min(hi, Math.max(lo, Math.round(g.min(ev.clientX - rect.left) / 5) * 5));
+      } else {
+        const c = channels[ed.ch];
+        const pctv = Math.min(100, Math.max(0, g.pct(ev.clientY - rect.top)));
+        p.UI[c.idx] = Math.round((pctv * c.max) / 100);
+      }
+      update();
+    });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      this._dragging = false;
+      const ed2 = this._pm?.editor;
+      if (ed2) {
+        const [a, b] = ed2.range;
+        const first = ed2.points[0].minutes;
+        const last = ed2.points[ed2.points.length - 1].minutes;
+        if (first - a < 30 || b - last < 30) {
+          this._edFit();
+          update();
+        }
+      }
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+    if (!this._edResize) {
+      this._edResize = new ResizeObserver(() => this._pm?.editor && this._edRedraw?.());
+    }
+    this._edResize.disconnect();
+    this._edResize.observe(svg);
+    this._edRedraw = () => update(false);
+
+    // --- buttons
+    const nameInput = root.querySelector("input.name");
+    if (nameInput) {
+      const hint = root.querySelector(".name-hint");
+      nameInput.addEventListener("input", () => {
+        ed.saveAs = nameInput.value;
+        const check = this._nameCheck(nameInput.value, t);
+        hint.textContent = check.err || check.note;
+        hint.classList.toggle("err", !!check.err);
+        drawStatus();
+      });
+      nameInput.addEventListener("keydown", (ev) => {
+        const btn = root.querySelector('[data-ed="save-new"]');
+        if (ev.key === "Enter" && btn && !btn.disabled) btn.click();
+      });
+    }
+    // One delegated handler: the point detail is redrawn often, its buttons with it.
+    root.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-ed]");
+        if (!btn || btn.disabled) return;
+        switch (btn.dataset.ed) {
+          case "ch":
+            ed.ch = Number(btn.dataset.k);
+            break;
+          case "prev":
+            ed.sel = Math.max(0, ed.sel - 1);
+            break;
+          case "next":
+            ed.sel = Math.min(ed.points.length - 1, ed.sel + 1);
+            break;
+          case "del":
+            if (ed.points.length <= 2) return;
+            this._edSnap();
+            ed.points.splice(ed.sel, 1);
+            ed.sel = Math.min(ed.sel, ed.points.length - 1);
+            break;
+          case "undo":
+            if (!ed.history.length) return;
+            ed.points = JSON.parse(ed.history.pop());
+            ed.sel = Math.min(ed.sel, ed.points.length - 1);
+            ed.dirty = ed.history.length > 0;
+            break;
+          case "close":
+            if (ed.dirty) ed.confirm = true;
+            else this._pm.editor = null;
+            break;
+          case "confirm-no":
+            ed.confirm = false;
+            break;
+          case "confirm-yes":
+            this._pm.editor = null;
+            break;
+          case "save-as":
+            ed.saveAs = `${ed.name} 2`.slice(0, MAX_NAME_BYTES);
+            this._focused = false;
+            break;
+          case "save":
+            this._edSave(ed.name, t);
+            return;
+          case "save-new":
+            this._edSave(ed.saveAs.trim(), t);
+            return;
+        }
+        this._render();
+    });
+    if (nameInput && !this._focused) {
+      nameInput.focus();
+      nameInput.select();
+      this._focused = true;
+    }
+    update();
+  }
+
+  _edSave(name, t) {
+    const ed = this._pm.editor;
+    const points = ed.points.map((p) => ({ minutes: p.minutes, UI: p.UI, eid: p.eid, duration: p.duration, freq: p.freq }));
+    this._write("save_program", { name, points }, t(`„${name}“ gespeichert`, `"${name}" saved`));
   }
 
   /** Validate a program name for the current edit; also used while typing. */
@@ -292,6 +766,7 @@ class KessilCard extends HTMLElement {
               ${running ? `<span class="tag">${t("läuft", "running")}</span>` : ""}</div>
             <div class="row-meta">${p.points.length} ${t("Punkte", "points")}</div>
             <div class="row-actions">
+              <button class="icon" data-pm="curve" data-i="${i}" title="${p.preset ? t("Kurve ansehen / als neues Programm bearbeiten", "View curve / edit as a new program") : t("Kurve bearbeiten", "Edit curve")}">${CURVE_ICON}</button>
               ${p.preset ? "" : `<button class="icon" data-pm="rename" data-i="${i}" title="${t("Umbenennen", "Rename")}">${PENCIL_ICON}</button>`}
               <button class="icon" data-pm="copy" data-i="${i}" title="${t("Duplizieren", "Duplicate")}">${COPY_ICON}</button>
               ${p.preset ? "" : del}
@@ -392,6 +867,9 @@ class KessilCard extends HTMLElement {
           case "close":
             this._pm = null;
             break;
+          case "curve":
+            this._openEditor(p);
+            return;
           case "rename":
             pm.edit = { kind: "rename", index: i, name: p.name };
             this._focused = false;
@@ -520,9 +998,10 @@ class KessilCard extends HTMLElement {
 
         ${modes ? `<div class="modes">${modes}<button class="icon edit-programs ${this._pm ? "active" : ""}" data-open-programs title="${t("Programme verwalten", "Manage programs")}">${PENCIL_ICON}</button></div>` : ""}
 
+        ${this._pm?.editor ? this._editorHtml(t, lang) : `
         ${curve ? this._curveSvg(curve, curveName, t) : ""}
 
-        ${this._pm ? this._programPanel(t, isManual ? null : modeState?.attributes.program_id) : `<div class="sliders">${sliders}</div>`}
+        ${this._pm ? this._programPanel(t, isManual ? null : modeState?.attributes.program_id) : `<div class="sliders">${sliders}</div>`}`}
       </ha-card>`;
 
     this.shadowRoot.querySelector("[data-open-programs]")?.addEventListener("click", () => {
@@ -531,7 +1010,8 @@ class KessilCard extends HTMLElement {
         this._render();
       } else this._openPrograms();
     });
-    if (this._pm) this._bindProgramPanel(t);
+    if (this._pm?.editor) this._bindEditor(t, lang);
+    else if (this._pm) this._bindProgramPanel(t);
 
     this.shadowRoot.querySelectorAll("input[type=range]").forEach((input) => {
       const key = input.dataset.key;
@@ -649,6 +1129,11 @@ const PENCIL_ICON = svgIcon("M4 17.2V20h2.8L17.6 9.2l-2.8-2.8zM19.7 7.1a1 1 0 0 
 const COPY_ICON = svgIcon("M8 3h10a2 2 0 0 1 2 2v12h-2V5H8zm-3 4h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v10h9V9z");
 const TRASH_ICON = svgIcon("M9 3h6l1 1h4v2H4V4h4zM6 8h12l-1 12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2zm3 2v9h2v-9zm4 0v9h2v-9z");
 const LOCK_ICON = svgIcon("M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0z");
+const CURVE_ICON = svgIcon("M3 19h18v2H3zM4 16.5l4.6-6.4 3.5 3 4.4-7.1 3.2 2.3-1.1 1.6-1.6-1.1-4.5 7.3-3.6-3.1-3.3 4.6z");
+const UNDO_ICON = svgIcon("M12.5 8c-2.6 0-5 1-6.8 2.6L3 8v7h7l-2.9-2.9A7.5 7.5 0 0 1 19.2 16l1.9-.6A9.5 9.5 0 0 0 12.5 8z");
+const PREV_ICON = svgIcon("M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z");
+const NEXT_ICON = svgIcon("M8.6 16.6 10 18l6-6-6-6-1.4 1.4 4.6 4.6z");
+const lockInline = () => `<span class="lock">${LOCK_ICON}</span> `;
 const CLOSE_ICON = svgIcon("M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z");
 const DOWNLOAD_ICON = svgIcon("M11 4h2v8.2l3.3-3.3 1.4 1.4L12 16l-5.7-5.7 1.4-1.4 3.3 3.3zM5 18h14v2H5z");
 const UPLOAD_ICON = svgIcon("M11 16h2V7.8l3.3 3.3 1.4-1.4L12 4 6.3 9.7l1.4 1.4L11 7.8zM5 18h14v2H5z");
@@ -746,6 +1231,36 @@ const STYLE = `
   .btn.primary { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
   .btn.danger { background: var(--error-color, #db4437); border-color: var(--error-color, #db4437); color: #fff; }
   .btn:disabled { opacity: 0.45; cursor: default; }
+
+  .editor { margin-top: 16px; border-top: 1px solid var(--divider-color); padding-top: 8px; }
+  .editor .programs-head span { display: inline-flex; align-items: center; gap: 4px; }
+  .ed-chips { margin-top: 8px; }
+  .chip .dot, .ed-ch .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  .ed-chart-wrap { margin-top: 8px; }
+  .ed-chart { display: block; width: 100%; height: 230px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+  .ed-chart text { font-size: 11px; fill: var(--secondary-text-color); }
+  .ed-chart .grid { stroke: var(--divider-color, rgba(127,127,127,0.25)); stroke-width: 1; }
+  .ed-chart .guide { stroke: var(--primary-text-color); stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.5; }
+  .ed-chart .guide-label { fill: var(--primary-text-color); font-weight: 500; }
+  .ed-chart .effect { stroke: #f5b301; stroke-width: 1; stroke-dasharray: 1 2; }
+  .ed-chart .handle { cursor: grab; }
+  .ed-chart .hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+  .ed-ch-name { cursor: pointer; }
+  .ed-ch.active .ed-ch-name { color: var(--primary-text-color); font-weight: 600; }
+  .ed-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .ed-status .hint { flex-basis: 100%; }
+  .ed-detail { margin-top: 10px; padding: 10px; border-radius: 8px; background: var(--secondary-background-color); }
+  .ed-point-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 0.9em; color: var(--primary-text-color); }
+  .ed-time, .ed-effect select { font: inherit; font-size: 0.9em; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--divider-color);
+           background: var(--card-background-color, #fff); color: var(--primary-text-color); }
+  .ed-time { margin-left: 8px; }
+  .spacer { flex: 1; }
+  .ed-ch { display: grid; grid-template-columns: minmax(0, 8.5em) 1fr 3.2em; align-items: center; gap: 8px; margin-top: 8px;
+           font-size: 0.85em; color: var(--secondary-text-color); }
+  .ed-ch input[type=range] { margin: 0; }
+  .ed-val { text-align: right; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .ed-effect { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .buttons .spacer { flex: 1; }
 `;
 
 if (!customElements.get("kessil-card")) {
