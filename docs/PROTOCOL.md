@@ -39,7 +39,7 @@ printf '{"dtype":117,"data":{}}' | nc -w 3 <dongle-ip> 8888
 | 3 | Set manual channel values ⚠️ | `GID`, `UI1`…`UI5`, `save`, `enabled` | ✅ |
 | 5 | List lamps | `{}` | ✅ |
 | 100 | Run program ⚠️ | `GID`, `PID` (`0` = manual) | ✅ |
-| 101 | Run effect now ⚠️ | `GID`, `EID`, `FREQ`, `duration` | accepted, no visible effect |
+| 101 | Run effect now ⚠️ | `GID`, `EID`, `FREQ`, `duration` | ✅ (manual + paused group) |
 | 102 | Group state | `GID` | ✅ |
 | 105 | Program IDs per lamp type | `{}` | ✅ |
 | 106 | Program details (curve points) | `PID`, `type` | ✅ |
@@ -47,7 +47,7 @@ printf '{"dtype":117,"data":{}}' | nc -w 3 <dongle-ip> 8888
 | 108 | Delete program ⚠️ | `PID`, `type` | ✅ |
 | 109 | Move program in the list ⚠️ | `from`, `to`, `type` | ✅ |
 | 110 | Rename program ⚠️ | `PID`, `type`, `name` | ✅ |
-| 113 | Pause group ⚠️ | `GID`, `pause` (`1`/`0`) | ✅ accepted |
+| 113 | Pause group ⚠️ | `GID`, `pause` (`1`/`0`) | ✅ |
 | 114 | System info | `{}` | ✅ |
 | 117 | Dongle serial / siblings | `{}` | ✅ |
 
@@ -233,6 +233,21 @@ start the effect, stop it, resume (`pause` 0) and start the program again. The
 A360X Tuna Sun lamps showed no effect, both while a program was running and in
 manual mode, although the dongle reported it as running. Effects inside a
 program (see `106`) do work.
+
+Confirmed on the same lamps with this sequence (one request per connection):
+
+```text
+{"dtype":100,"data":{"GID":2,"PID":-1}}                          manual (pid -1)
+{"dtype":113,"data":{"GID":2,"pause":1}}                         pause
+{"dtype":101,"data":{"GID":2,"EID":0,"FREQ":0,"duration":120}}   thunderstorm, 2 min
+{"dtype":101,"data":{"GID":2,"EID":-1,"FREQ":0,"duration":0}}    stop
+{"dtype":113,"data":{"GID":2,"pause":0}}                         resume
+{"dtype":100,"data":{"GID":2,"PID":2}}                           previous program again
+```
+
+The thunderstorm flashed visibly; clouds (`EID` 1) kept the light dimmer for a
+while, aurora (`EID` 3) brightened and dimmed. All requests returned `code` 0,
+and the group was back on its program with `eid -1` and `pause 0` afterwards.
 
 ## Control sequences
 
