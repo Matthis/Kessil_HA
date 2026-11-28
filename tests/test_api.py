@@ -220,6 +220,20 @@ def test_parse_points_rejects(change, message):
         api.parse_points(change(NATURAL_DAY), 2)
 
 
+@pytest.mark.parametrize(
+    ("type_", "ui", "message"),
+    [
+        (1, [10, 0, 101, 0, 0], "channel 3 must be 0-100"),  # Tuna Blue violet
+        (3, [10, 241, 0, 0, 0], "channel 2 must be 0-240"),  # Refugium
+        (0, [10, 0, 0, 0, 101], "channel 5 must be 0-100"),
+    ],
+)
+def test_channel_limits_per_type(type_, ui, message):
+    pts = [*NATURAL_DAY, {"minutes": 600, "UI": ui}]
+    with pytest.raises(ValueError, match=message):
+        api.parse_points(pts, type_)
+
+
 def test_rainbow_only_for_tuna_blue():
     pts = [*NATURAL_DAY, {"minutes": 600, "UI": [9] * 5, "eid": 2}]
     assert api.parse_points(pts, 1)[1].effect == 2

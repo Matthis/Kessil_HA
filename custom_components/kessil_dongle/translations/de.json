@@ -77,7 +77,7 @@
         },
         "points": {
           "name": "Punkte",
-          "description": "2–20 Punkte: minutes (Minuten nach Mitternacht), UI (5 Kanalwerte), optional eid (Effekt: 0 Gewitter, 1 Wolken, 2 Regenbogen, 3 Polarlicht), duration (30–300 s) und freq (0–2). Mindestens ein Punkt braucht Intensität 0."
+          "description": "2–20 Punkte: minutes (Minuten nach Mitternacht), UI (5 Kanalwerte), optional eid (Effekt: 0 Gewitter, 1 Wolken, 2 Regenbogen, 3 Polarlicht), duration (30–300 s) und freq (Häufigkeit: 0 oft, 1 mittel, 2 wenig). Mindestens ein Punkt braucht Intensität 0."
         }
       }
     },

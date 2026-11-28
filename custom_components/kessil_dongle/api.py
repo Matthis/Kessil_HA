@@ -44,10 +44,13 @@ MAX_PROGRAMS_PER_TYPE = 11
 EFFECTS: dict[int, str] = {0: "thunderstorm", 1: "clouds", 2: "rainbow", 3: "aurora"}
 EFFECT_TYPES: dict[int, tuple[int, ...]] = {2: (1,)}  # rainbow: Tuna Blue only
 EFFECT_DURATIONS = range(30, 301, 30)  # seconds
+# Effect frequency: 0 = often, 1 = medium, 2 = rarely (the effect runs faster
+# or slower; see docs/PROTOCOL.md).
 EFFECT_FREQS = range(3)
-# Highest raw value per channel; Tuna Sun rejects red/amber above 100.
-CHANNEL_MAX: dict[int, tuple[int, ...]] = {2: (255, 255, 255, 100, 100)}
-DEFAULT_CHANNEL_MAX = (255,) * UI_CHANNELS
+# Highest raw value per channel: the dongle accepts 0-255 for channels 1 and 2
+# and 0-100 for channels 3-5 on every lamp type; Refugium caps channel 2 at 240.
+DEFAULT_CHANNEL_MAX = (255, 255, 100, 100, 100)
+CHANNEL_MAX: dict[int, tuple[int, ...]] = {3: (255, 240, 100, 100, 100)}
 # Programs that come with the dongle and cannot be deleted or renamed:
 # PID 1 of every type, plus "Daylight Mode" (PID 2) for Refugium.
 PRESET_PIDS: dict[int, tuple[int, ...]] = {3: (1, 2)}

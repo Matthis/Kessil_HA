@@ -121,6 +121,18 @@ Values above 100 for red or amber are rejected with
 `{"msg":"Invalid command format","code":-1}`. Percent for intensity and color is
 `round(raw / 255 * 100)`; red and amber are already percent.
 
+### Other lamp types (not tested here)
+
+According to [kessil-protocol](https://github.com/nschimme/kessil-protocol), the dongle accepts `UI1`/`UI2` 0–255 and `UI3`–`UI5` 0–100
+on every lamp type, with `UI2` capped at 240 for Refugium. The Kessil app maps
+the extra channels as follows:
+
+| Type | `UI3` | `UI4` | `UI5` |
+|---|---|---|---|
+| 1 Tuna Blue | Violet | Red | Green |
+| 2 Tuna Sun | unused | Red | Amber |
+| 3 Refugium | unused | White | Green |
+
 ### 105 – program IDs
 
 ```json
@@ -145,8 +157,9 @@ Request `{"dtype":106,"data":{"PID":1,"type":2}}`:
 - `UI`: channel values at that point; the dongle fades between points.
 - `eid` ≥ 0 marks an effect at that point: `0` thunderstorm, `1` clouds,
   `2` rainbow (Tuna Blue only), `3` aurora. `duration` is in seconds (30–300 in
-  steps of 30), `freq` is `0`–`2`. The thunderstorm in a running program has been
-  confirmed on A360X Tuna Sun lamps.
+  steps of 30), `freq` is `0`–`2` (0 often, 1 medium, 2 rarely: the effect runs
+  at full, half or a third of its speed). The thunderstorm in a running program
+  has been confirmed on A360X Tuna Sun lamps.
 
 ### 107 – save program
 
@@ -208,14 +221,18 @@ contains the full program under `programs`. The same 32-character limit applies.
 ### 101 – run effect now
 
 Request `{"dtype":101,"data":{"GID":2,"EID":101,"FREQ":1,"duration":60}}`:
-`EID` combines both values as `FREQ × 100 + effect`, `duration` is in seconds.
-`EID -1` stops the effect. The response contains the group; its `eid` shows the
-running effect (`101`) and returns to `-1` after the stop.
+`EID` combines both values as `frequency × 100 + effect` (frequency 0 often,
+1 medium, 2 rarely), `duration` is in seconds. `EID -1` stops the effect. The
+response contains the group; its `eid` shows the running effect (`101`) and
+returns to `-1` after the stop.
 
-On two A360X Tuna Sun lamps no visible effect appeared, although the dongle
-reported the effect as running: tested while a program was running, in manual
-mode, and in manual mode dimmed to the level of a program's storm point
-(`EID 0`, `FREQ 0`, 120 s). Effects inside a program (see `106`) do work.
+The dongle plays the effect only while the group is in manual mode **and
+paused** (`113` with `pause` 1), as documented in [kessil-protocol](https://github.com/nschimme/kessil-protocol): switch to manual, pause,
+start the effect, stop it, resume (`pause` 0) and start the program again. The
+`FREQ` field itself does not change the output there. Without the pause, two
+A360X Tuna Sun lamps showed no effect, both while a program was running and in
+manual mode, although the dongle reported it as running. Effects inside a
+program (see `106`) do work.
 
 ## Control sequences
 

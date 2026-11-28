@@ -138,8 +138,8 @@ program.
 
 Presets that come with the dongle (e.g. "Preset Tuna Sun") cannot be
 overwritten, renamed or deleted. Before anything is sent, the integration checks
-the limits of the dongle: 2–20 points, names up to 31 bytes, red and amber 0–100
-on Tuna Sun, and at least one point with intensity 0 (otherwise the light never
+the limits of the dongle: 2–20 points, names up to 31 bytes, channels 3–5 at
+most 100 (red and amber on Tuna Sun), and at least one point with intensity 0 (otherwise the light never
 goes off). The dongle itself does not check the name length, and longer names
 corrupt its program list.
 
@@ -164,7 +164,7 @@ data:
 | `minutes` | Minutes after midnight (dongle time zone) |
 | `UI` | 5 channel values; Tuna Sun: intensity 0–255, color temperature 0–255, unused, red 0–100, amber 0–100 |
 | `eid` | Optional effect at this point: `0` thunderstorm, `1` clouds, `3` aurora, `2` rainbow (Tuna Blue only) |
-| `duration`, `freq` | Effect length (30–300 s, steps of 30) and frequency (0–2) |
+| `duration`, `freq` | Effect length (30–300 s, steps of 30) and frequency (`0` often, `1` medium, `2` rarely) |
 
 The output of `export_programs` uses the same point format, so an exported
 program can be saved again as it is. The new program appears in the mode

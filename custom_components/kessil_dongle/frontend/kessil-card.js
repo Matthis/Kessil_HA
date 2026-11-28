@@ -224,16 +224,19 @@ class KessilCard extends HTMLElement {
 
   /** Channels shown in the editor (index into UI, maximum raw value). */
   _edChannels() {
-    const tunaSun = this._hass.states[this._config.entity]?.attributes.lamp_type === "Tuna Sun";
+    const lampType = this._hass.states[this._config.entity]?.attributes.lamp_type;
     const ch = (idx, max, color, de, en) => ({ idx, max, color, label: { de, en } });
-    return tunaSun
+    return lampType === "Tuna Sun"
       ? [
           ch(0, 255, "#4fc3f7", "Intensität", "Intensity"),
           ch(1, 255, "#c9b98a", "Farbtemperatur", "Color temperature"),
           ch(3, 100, "#e53935", "Rot", "Red"),
           ch(4, 100, "#f5761a", "Amber", "Amber"),
         ]
-      : [ch(0, 255, "#4fc3f7", "Intensität", "Intensity"), ch(1, 255, "#c9b98a", "Spektrum", "Spectrum")];
+      : [
+          ch(0, 255, "#4fc3f7", "Intensität", "Intensity"),
+          ch(1, lampType === "Refugium" ? 240 : 255, "#c9b98a", "Spektrum", "Spectrum"),
+        ];
   }
 
   _edEffects(t) {
@@ -458,7 +461,7 @@ class KessilCard extends HTMLElement {
           <select class="ed-eid">${effects.map(([v, l]) => `<option value="${v}" ${v === p.eid ? "selected" : ""}>${l}</option>`).join("")}</select>
           ${p.eid >= 0 ? `
             <select class="ed-dur" title="${t("Dauer", "Duration")}">${durations.join("")}</select>
-            <select class="ed-freq" title="${t("Häufigkeit", "Frequency")}">${[0, 1, 2].map((f) => `<option value="${f}" ${f === p.freq ? "selected" : ""}>${t("Häufigkeit", "Frequency")} ${f}</option>`).join("")}</select>` : ""}
+            <select class="ed-freq" title="${t("Häufigkeit", "Frequency")}">${[t("oft", "often"), t("mittel", "medium"), t("wenig", "rarely")].map((l, f) => `<option value="${f}" ${f === p.freq ? "selected" : ""}>${t("Häufigkeit", "Frequency")}: ${l}</option>`).join("")}</select>` : ""}
         </div>`;
       bindDetail();
     };

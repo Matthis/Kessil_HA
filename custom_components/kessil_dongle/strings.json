@@ -77,7 +77,7 @@
         },
         "points": {
           "name": "Points",
-          "description": "2–20 points: minutes after midnight, UI (5 channel values), optional eid (effect: 0 thunderstorm, 1 clouds, 2 rainbow, 3 aurora), duration (30–300 s) and freq (0–2). At least one point needs intensity 0."
+          "description": "2–20 points: minutes after midnight, UI (5 channel values), optional eid (effect: 0 thunderstorm, 1 clouds, 2 rainbow, 3 aurora), duration (30–300 s) and freq (frequency: 0 often, 1 medium, 2 rarely). At least one point needs intensity 0."
         }
       }
     },
